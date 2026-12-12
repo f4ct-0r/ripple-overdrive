@@ -27,6 +27,8 @@ export async function openPage(ctx, base, who, hash = '') {
   const page = await ctx.newPage();
   page.on('pageerror', (e) => { console.error(`[${who}] pageerror`, e.message); page.__errors = (page.__errors || 0) + 1; });
   await page.goto(`${base}?net=local&who=${who}${hash ? '#' + hash : ''}`);
+  // テストは演出を「はやい」で動かす（設定ボタンのテストは別にある）
+  await page.evaluate((w) => { if (!localStorage.getItem(`hajike.${w}.speed`)) localStorage.setItem(`hajike.${w}.speed`, '"fast"'); }, who);
   return page;
 }
 

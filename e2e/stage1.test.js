@@ -155,3 +155,53 @@ test('コンボの演出：5段で大きな文字、10段で揺れ、15段でフ
   assert.equal(s15.flash, true); assert.equal(s15.banner, 'テスト が15連鎖！');
   await p.close();
 });
+
+test('演出の速さ：ボタンで3段階に切り替わり、保存される', async () => {
+  const p = await openPage(br.ctx, srv.base, 'spd');
+  await p.evaluate(() => localStorage.removeItem('hajike.spd.speed'));
+  await p.reload();
+  assert.equal(await p.textContent('#btn-speed'), '速さ：ふつう');
+  await p.click('#btn-speed');
+  assert.equal(await p.textContent('#btn-speed'), '速さ：はやい');
+  await p.click('#btn-speed');
+  assert.equal(await p.textContent('#btn-speed'), '速さ：ゆっくり');
+  await p.reload();
+  assert.equal(await p.textContent('#btn-speed'), '速さ：ゆっくり');
+  await p.close();
+});
+
+test('マスの枠：収容限界の数だけ○があり、粒の数だけ塗られる', async () => {
+  const { host, others, all } = await setupRoom(br.ctx, srv.base, ['ホスト', 'アオイ']);
+  await host.selectOption('#set-size', '5');
+  await host.selectOption('#set-walls', '0');
+  await host.click('#start');
+  await waitFor(async () => (await view(host)).phase === 'play');
+  const slots = await host.evaluate(() => [...document.querySelectorAll('#board .cell')].map((c) => c.querySelectorAll('.dots i').length));
+  assert.equal(slots[0], 2); assert.equal(slots[2], 3); assert.equal(slots[12], 4);
+  await tryMove(host);
+  await waitFor(async () => (await view(others[0])).game.moves === 1);
+  const v = await view(others[0]);
+  const i = v.game.owner.findIndex((o) => o === 0);
+  const on = await others[0].evaluate((i) => document.querySelectorAll(`#board .cell[data-i="${i}"] .dots i.on`).length, i);
+  assert.equal(on, v.game.cnt[i]);
+  await Promise.all(all.map((p) => p.close()));
+});
+
+test('PC（1366×768）：10×10でも持ちマス数がスクロールせずに見える', async () => {
+  const ctx = await br.browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const { host, others, all } = await setupRoom(ctx, srv.base, ['ホスト', 'アオイ', 'ベニ', 'ミドリ', 'キイ', 'ムラサキ']);
+  await host.selectOption('#set-size', '10');
+  await host.click('#start');
+  await waitFor(async () => (await view(others[0])).phase === 'play');
+  const m = await host.evaluate(() => {
+    const last = [...document.querySelectorAll('#players li')].at(-1).getBoundingClientRect();
+    const b = document.querySelector('#board').getBoundingClientRect();
+    return { lastBottom: last.bottom, boardBottom: b.bottom, ih: innerHeight, cw: document.querySelector('#board .cell').getBoundingClientRect().width };
+  });
+  assert.ok(m.lastBottom <= m.ih, `持ちマス数が画面内（${m.lastBottom} <= ${m.ih}）`);
+  assert.ok(m.boardBottom <= m.ih, '盤が画面内');
+  assert.ok(m.cw >= 40);
+  await host.screenshot({ path: 'e2e/shots/pc-10x10.png' });
+  await Promise.all(all.map((p) => p.close()));
+  await ctx.close();
+});

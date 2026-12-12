@@ -69,6 +69,14 @@ let pid = store.get('pid', null);
 if (typeof pid !== 'string' || pid.length < 8) { pid = randomId(); store.set('pid', pid); }
 let myName = L.sanitizeName(store.get('name', ''));
 let soundOn = !!store.get('sound', false);
+// 連鎖の演出の速さ（端末ごとの設定）：1段あたりの時間と、長い連鎖の合計の上限
+const SPEEDS = {
+  slow: { label: 'ゆっくり', wave: 480, budget: 18000 },
+  normal: { label: 'ふつう', wave: 320, budget: 12000 },
+  fast: { label: 'はやい', wave: 170, budget: 7000 },
+};
+const SPEED_ORDER = ['slow', 'normal', 'fast'];
+const speedKey = () => { const k = store.get('speed', 'normal'); return SPEEDS[k] ? k : 'normal'; };
 
 // ---------- 接続の状態 ----------
 let role = null; // 'host' | 'client'
@@ -195,31 +203,68 @@ function applyView(v) {
 }
 
 // ---------- 連鎖の演出 ----------
-function waveDelay(k, total) {
-  if (total <= 41 || k <= 20) return 150;
-  return Math.max(25, Math.floor(6000 / (total - 20)));
+function waveDelay(k, total, sp) {
+  if (total * sp.wave <= sp.budget || k <= 10) return sp.wave;
+  return Math.max(40, Math.floor((sp.budget - 10 * sp.wave) / (total - 10)));
+}
+
+// 弾けたマスから、隣のマスへ粒が飛ぶ
+function spawnFlights(flights, burst, color, ms) {
+  const layer = $('#fx');
+  const board = $('#board');
+  if (!layer || !board) return;
+  const base = layer.getBoundingClientRect();
+  const center = (i) => {
+    const r = board.children[i].getBoundingClientRect();
+    return [r.left - base.left + r.width / 2, r.top - base.top + r.height / 2, r.width];
+  };
+  const kids = [];
+  for (const j of burst.slice(0, 60)) {
+    const [x, y, w] = center(j);
+    kids.push(h('span', { class: 'ring', style: { left: x + 'px', top: y + 'px', '--w': w + 'px', '--c': color, '--t': ms + 'ms' } }));
+  }
+  for (const [j, k] of flights.slice(0, 240)) {
+    const [x, y, w] = center(j);
+    const [x2, y2] = center(k);
+    kids.push(h('span', { class: 'fly', style: { left: x + 'px', top: y + 'px', '--dx': (x2 - x) + 'px', '--dy': (y2 - y) + 'px', '--s': Math.max(6, w * 0.26) + 'px', '--c': color, '--t': ms + 'ms' } }));
+  }
+  layer.replaceChildren(...kids);
 }
 
 async function playAnim(v) {
   const g = v.game, a = v.anim;
   const byName = g.players[a.by] ? g.players[a.by].name : '';
+  const sp = SPEEDS[speedKey()];
   if (a.before && a.waves) {
     const frames = L.replayFrames(g.n, g.walls, a.before, a.by, a.cell, a.waves);
+    const color = playerColor(g, a.by);
     sfx.place();
-    for (let k = 0; k < frames.length; k++) {
-      animBoard = { owner: frames[k].owner, cnt: frames[k].cnt, burst: new Set(frames[k].burst), last: a.cell };
+    animBoard = { owner: frames[0].owner, cnt: frames[0].cnt, burst: new Set(), hit: new Set([a.cell]), last: a.cell };
+    drawBoard(view, g);
+    await sleep(Math.round(sp.wave * 0.8));
+    for (let k = 1; k < frames.length; k++) {
+      const f = frames[k];
+      const d = waveDelay(k, frames.length, sp);
+      const fly = Math.round(d * 0.6);
+      // ① 弾ける：マスの粒が減り、四方へ粒が飛ぶ
+      animBoard = { owner: f.mid.owner, cnt: f.mid.cnt, burst: new Set(f.burst), hit: new Set(), last: a.cell };
       drawBoard(view, g);
-      if (k > 0) {
-        sfx.burst(k);
-        if (k >= 2) liveCombo(k);
-      }
-      await sleep(k === 0 ? 120 : waveDelay(k, frames.length));
+      spawnFlights(f.flights, f.burst, color, fly);
+      sfx.burst(k);
+      if (k >= 2) liveCombo(k);
+      await sleep(fly);
+      // ② 届く：隣のマスに粒が増え、色が変わる
+      animBoard = { owner: f.owner, cnt: f.cnt, burst: new Set(), hit: new Set(f.flights.map((x) => x[1])), last: a.cell };
+      drawBoard(view, g);
+      await sleep(d - fly);
     }
+    const layer = $('#fx');
+    if (layer) layer.replaceChildren();
   } else if (a.diff) {
-    animBoard = { owner: g.owner, cnt: g.cnt, burst: new Set(), diff: new Set(a.diff) };
+    animBoard = { owner: g.owner, cnt: g.cnt, burst: new Set(), hit: new Set(), diff: new Set(a.diff) };
     drawBoard(view, g);
     if (a.combo > 0) sfx.burst(Math.min(a.combo, 12));
-    await sleep(450);
+    await sleep(Math.max(450, sp.wave * 1.5));
   }
   comboFx(a.combo, byName);
 }
@@ -340,8 +385,10 @@ function recordsPanel() {
 
 // ---------- 画面 ----------
 function renderHeader() {
+  const sp = $('#btn-speed');
+  sp.textContent = '速さ：' + SPEEDS[speedKey()].label;
   const sb = $('#btn-sound');
-  sb.textContent = soundOn ? '🔊 音オン' : '🔇 音オフ';
+  sb.textContent = soundOn ? '🔊 音' : '🔇 音';
   sb.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
 }
 
@@ -354,6 +401,7 @@ function render() {
   else if (view.phase === 'lobby') kids.push(lobbyScreen(view));
   else kids.push(gameScreen(view));
   if (showRecords) kids.push(recordsPanel());
+  document.body.classList.toggle('in-game', !!(role && view && view.phase !== 'lobby'));
   app.replaceChildren(...kids);
   if (view && view.game && view.phase !== 'lobby') drawBoard(view, view.game);
 }
@@ -534,10 +582,14 @@ function gameScreen(v) {
   const order = g.order.slice();
   const lastAnim = v.anim && v.anim.combo >= 2 ? `直前：${g.players[v.anim.by].name} ${v.anim.combo}連鎖` : '';
   return h('section', { class: 'game' },
-    me < 0 ? h('p', { class: 'spectate', id: 'spectate', text: '観戦中（次の試合から参加できます）' }) : null,
-    status,
-    h('div', { class: 'board-wrap' }, h('div', { id: 'board', class: 'board' + (g.hidden ? ' hidden-mode' : ''), style: { '--n': String(g.n) }, onclick: onBoardClick })),
-    h('div', { class: 'last', id: 'last-combo', text: lastAnim }),
+    h('div', { class: 'g-main' },
+      me < 0 ? h('p', { class: 'spectate', id: 'spectate', text: '観戦中（次の試合から参加できます）' }) : null,
+      status,
+      h('div', { class: 'board-wrap' },
+        h('div', { id: 'board', class: 'board' + (g.hidden ? ' hidden-mode' : ''), style: { '--n': String(g.n) }, onclick: onBoardClick }),
+        h('div', { id: 'fx', 'aria-hidden': 'true' })),
+      h('div', { class: 'last', id: 'last-combo', text: lastAnim })),
+    h('div', { class: 'g-side' },
     h('ul', { id: 'players', class: 'players' },
       order.map((i) => {
         const p = g.players[i];
@@ -557,7 +609,8 @@ function gameScreen(v) {
     over && v.isHost ? h('div', { class: 'row' },
       h('button', { id: 'rematch', class: 'primary big', onclick: () => engine.rematch(), text: 'もう一度' }),
       h('button', { id: 'to-lobby', onclick: () => engine.toLobby(), text: 'ロビーに戻る（設定を変える）' })) : null,
-    over && !v.isHost ? h('p', { class: 'note', text: 'ホストの「もう一度」を待っています…' }) : null);
+    over && !v.isHost ? h('p', { class: 'note', text: 'ホストの「もう一度」を待っています…' }) : null,
+    h('p', { class: 'note legend', text: 'マスの○の数＝収容限界。全部埋まると弾けます（空いている○が、あといくつ入るか）。' })));
 }
 
 function drawBoard(v, g) {
@@ -582,21 +635,29 @@ function drawBoard(v, g) {
     if (!g.walls[i] && o >= 0 && cnt[i] === caps[i] - 1 && cnt[i] > 0) cls += ' ready';
     if (myTurn && !g.walls[i] && (o === -1 || o === g.me)) cls += ' can';
     if (a && a.burst.has(i)) cls += ' burst';
+    if (a && a.hit && a.hit.has(i)) cls += ' hit';
     if (a && a.diff && a.diff.has(i)) cls += ' diff';
     if (a && a.last === i) cls += ' last';
     if (c.className !== cls) c.className = cls;
     c.style.setProperty('--c', o >= 0 ? playerColor(g, o) : 'transparent');
-    const key = g.walls[i] ? 'w' : o + ':' + cnt[i];
+    const key = g.walls[i] ? 'w' : o + ':' + cnt[i] + ':' + caps[i];
     if (c.dataset.k !== key) {
       c.dataset.k = key;
       if (g.walls[i]) { c.replaceChildren(); c.setAttribute('aria-label', '壁'); continue; }
       const kids = [];
       if (o >= 0) kids.push(h('span', { class: 'sym', text: SYMS[o % SYMS.length] }));
-      if (o === -2) kids.push(h('span', { class: 'q', text: '?' }));
-      const n = Math.min(cnt[i], 8);
-      if (n > 0) kids.push(h('span', { class: 'dots d' + n }, Array.from({ length: n }, () => h('i'))));
+      if (o === -2) {
+        kids.push(h('span', { class: 'q', text: '?' }));
+      } else {
+        // 枠の数＝収容限界。全部埋まると弾ける。空いている枠の数が「あといくつ入るか」
+        const slots = Math.min(Math.max(caps[i], cnt[i]), 8);
+        const filled = Math.min(cnt[i], 8);
+        const left = caps[i] - cnt[i];
+        kids.push(h('span', { class: 'dots s' + slots }, Array.from({ length: slots }, (_, k) => h('i', { class: k < filled ? 'on' : (k === filled && left === 1 && filled > 0 ? 'next' : '') }))));
+      }
       c.replaceChildren(...kids);
-      c.setAttribute('aria-label', o === -2 ? '誰かのマス' : o >= 0 ? `${g.players[o].name} ${cnt[i]}個` : '空き');
+      const left = caps[i] - cnt[i];
+      c.setAttribute('aria-label', o === -2 ? '誰かのマス' : (o >= 0 ? `${g.players[o].name} ${cnt[i]}個` : '空き') + `（限界${caps[i]}、あと${left}個で弾ける）`);
     }
   }
 }
@@ -627,6 +688,12 @@ function init() {
     store.set('sound', soundOn);
     if (soundOn) sfx.place();
     renderHeader();
+  });
+  $('#btn-speed').addEventListener('click', () => {
+    const k = SPEED_ORDER[(SPEED_ORDER.indexOf(speedKey()) + 1) % SPEED_ORDER.length];
+    store.set('speed', k);
+    renderHeader();
+    toast('連鎖の演出：' + SPEEDS[k].label);
   });
   $('#btn-records').addEventListener('click', () => { showRecords = !showRecords; render(); if (showRecords) $('#records-panel').scrollIntoView({ behavior: 'smooth' }); });
   if (soundOn) {

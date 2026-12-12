@@ -71,6 +71,10 @@ test('複数段の連鎖と、同時爆発を1段と数えること', () => {
   const frames = L.replayFrames(4, g.walls, { owner: g.owner, cnt: g.cnt }, 0, 0, r.waves);
   assert.deepEqual(frames.at(-1).owner, r.game.owner);
   assert.deepEqual(frames.at(-1).cnt, r.game.cnt);
+  // 1段目：角0が弾けて、右(1)と下(4)の2方向に飛ぶ。途中の盤では0が空き
+  assert.deepEqual(frames[1].flights.map((f) => f.join()).sort(), ["0,1", "0,4"]);
+  assert.equal(frames[1].mid.owner[0], -1);
+  assert.equal(frames[1].mid.cnt[1], 2);
 });
 
 test('3連鎖の例：置く→隣3マス同時→その先1マス', () => {

@@ -305,8 +305,11 @@ export function replayFrames(n, walls, before, by, cell, waves) {
   const frames = [{ owner: owner.slice(), cnt: cnt.slice(), burst: [] }];
   for (const w of waves) {
     for (const j of w) { cnt[j] -= caps[j]; if (cnt[j] <= 0) { cnt[j] = 0; owner[j] = -1; } }
-    for (const j of w) for (const k of neighbors(n, walls, j)) { cnt[k]++; owner[k] = by; }
-    frames.push({ owner: owner.slice(), cnt: cnt.slice(), burst: w });
+    // mid：弾けて粒が減った直後（隣に粒が届く前）の盤
+    const mid = { owner: owner.slice(), cnt: cnt.slice() };
+    const flights = [];
+    for (const j of w) for (const k of neighbors(n, walls, j)) { cnt[k]++; owner[k] = by; flights.push([j, k]); }
+    frames.push({ owner: owner.slice(), cnt: cnt.slice(), burst: w, mid, flights });
   }
   return frames;
 }
