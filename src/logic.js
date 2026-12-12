@@ -1,10 +1,12 @@
-// はじけ陣地：ゲームロジック（純粋関数のみ。DOM・通信・時計に依存しない）
+// Ripple Overdrive：ゲームロジック（純粋関数のみ。DOM・通信・時計に依存しない）
 
 export const MAX_WAVES = 1000;
 export const MIN_SIZE = 4;
 export const MAX_SIZE = 10;
 export const MAX_PLAYERS = 6;
 export const MAX_TEAMS = 3;
+export const MAX_CHARGES = 2; // チャージ：溜められる上限（1手で最大 1+2=3粒）
+export const CHARGE_FROM_TURN = 4; // チャージは自分の4回目の手番から
 
 // ---------- 盤 ----------
 
@@ -146,7 +148,7 @@ export function teamsValid(players) {
 
 // ---------- 試合 ----------
 
-export function createGame({ n, walls, players, teamMode = false, blind = false, rotate = 0 }) {
+export function createGame({ n, walls, players, teamMode = false, blind = false, rotate = 0, charge = false, shift = false }) {
   const total = n * n;
   const ps = players.map((p) => ({
     name: String(p.name || ''),
@@ -154,6 +156,9 @@ export function createGame({ n, walls, players, teamMode = false, blind = false,
     alive: true,
     hadTurn: false,
     maxCombo: 0,
+    turns: 0, // 自分の番が来て行動した回数
+    charges: 0, // 溜めている粒
+    lastShift: false, // 直前の自分の行動が「移す」だったか
   }));
   return {
     n,
@@ -165,6 +170,8 @@ export function createGame({ n, walls, players, teamMode = false, blind = false,
     turnPos: 0,
     teamMode: !!teamMode,
     blind: !!blind,
+    charge: !!charge,
+    shift: !!shift,
     moves: 0,
     winner: null,
   };
@@ -256,15 +263,10 @@ function finishTurn(g) {
 }
 
 // 1手を処理する。連鎖は波ごとに同時爆発させ、波の数をコンボとする。
-export function applyMove(game, p, i) {
-  if (game.winner || currentPlayer(game) !== p || !canPlace(game, p, i)) return null;
-  const g = cloneGame(game);
+// 連鎖を波ごとに処理する（盤 g を書き換える）。勝ちが決まったら止める。
+function resolveChain(g, p) {
   const n = g.n;
   const caps = capacities(n, g.walls);
-  g.players[p].hadTurn = true;
-  g.moves++;
-  g.cnt[i]++;
-  g.owner[i] = p;
   const waves = [];
   let truncated = false;
   for (;;) {
@@ -274,7 +276,7 @@ export function applyMove(game, p, i) {
     if (waves.length >= MAX_WAVES) { truncated = true; break; }
     for (const j of over) {
       g.cnt[j] -= caps[j];
-      if (g.cnt[j] === 0) g.owner[j] = -1;
+      if (g.cnt[j] <= 0) { g.cnt[j] = 0; g.owner[j] = -1; }
     }
     for (const j of over) {
       for (const k of neighbors(n, g.walls, j)) { g.cnt[k]++; g.owner[k] = p; }
@@ -282,25 +284,117 @@ export function applyMove(game, p, i) {
     waves.push(over);
     if (checkWinner(g)) break;
   }
+  return { waves, truncated };
+}
+
+function startAction(game, p) {
+  const g = cloneGame(game);
+  const pl = g.players[p];
+  pl.hadTurn = true;
+  pl.turns = (pl.turns || 0) + 1;
+  g.moves++;
+  return g;
+}
+
+function endAction(g, p, extra) {
+  const { waves, truncated } = resolveChain(g, p);
   const combo = waves.length;
   if (combo > g.players[p].maxCombo) g.players[p].maxCombo = combo;
   const { eliminated, winner } = finishTurn(g);
-  return { game: g, waves, combo, truncated, eliminated, winner, by: p, cell: i };
+  return { game: g, waves, combo, truncated, eliminated, winner, by: p, ...extra };
+}
+
+// 何粒まとめて置けるか（チャージなしなら1）
+export function maxPlace(g, p) {
+  return 1 + (g.charge ? Math.min(MAX_CHARGES, g.players[p].charges || 0) : 0);
+}
+
+export function canPlaceN(g, p, i, m) {
+  if (!Number.isInteger(m) || m < 1 || m > maxPlace(g, p)) return false;
+  if (!canPlace(g, p, i)) return false;
+  return m === 1 || g.owner[i] === p; // まとめて置けるのは自分のマスだけ
+}
+
+// 置く。m>1 は溜めた粒も使ってまとめて置く（置き終えてから連鎖）
+export function applyMove(game, p, i, m = 1) {
+  if (game.winner || currentPlayer(game) !== p || !canPlaceN(game, p, i, m)) return null;
+  const g = startAction(game, p);
+  g.players[p].charges -= m - 1;
+  g.players[p].lastShift = false;
+  g.cnt[i] += m;
+  g.owner[i] = p;
+  return endAction(g, p, { kind: 'place', cell: i, m });
+}
+
+export function canCharge(g, p) {
+  const pl = g.players[p];
+  return !!g.charge && !g.winner && currentPlayer(g) === p && (pl.charges || 0) < MAX_CHARGES &&
+    (pl.turns || 0) + 1 >= CHARGE_FROM_TURN && cellCounts(g)[p] > 0;
+}
+
+// 溜める：置かずに粒を1つ溜めて手番を終える
+export function applyCharge(game, p) {
+  if (!canCharge(game, p)) return null;
+  const g = startAction(game, p);
+  g.players[p].charges++;
+  g.players[p].lastShift = false;
+  const { eliminated, winner } = finishTurn(g);
+  return { game: g, waves: [], combo: 0, truncated: false, eliminated, winner, by: p, kind: 'charge' };
+}
+
+export function canShift(g, p, from, to) {
+  if (!g.shift || g.winner || currentPlayer(g) !== p || g.players[p].lastShift) return false;
+  const total = g.n * g.n;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= total || to >= total) return false;
+  if (g.owner[from] !== p || g.cnt[from] < 1) return false;
+  if (!neighbors(g.n, g.walls, from).includes(to)) return false;
+  return g.owner[to] === -1 || g.owner[to] === p;
+}
+
+export function shiftTargets(g, p, from) {
+  return neighbors(g.n, g.walls, from).filter((to) => canShift(g, p, from, to));
+}
+
+// 移す：自分の粒を1つ、上下左右の自分のマスか空きマスへ動かす（2回続けては不可）
+export function applyShift(game, p, from, to) {
+  if (!canShift(game, p, from, to)) return null;
+  const g = startAction(game, p);
+  g.players[p].lastShift = true;
+  g.cnt[from]--;
+  if (g.cnt[from] === 0) g.owner[from] = -1;
+  g.cnt[to]++;
+  g.owner[to] = p;
+  return endAction(g, p, { kind: 'shift', cell: to, from });
+}
+
+// 受け取った行動を処理する（ホスト用の入口）
+export function applyAction(game, p, a) {
+  if (!a) return null;
+  if (a.kind === 'place') return applyMove(game, p, a.cell, a.m || 1);
+  if (a.kind === 'charge') return applyCharge(game, p);
+  if (a.kind === 'shift') return applyShift(game, p, a.from, a.cell);
+  return null;
 }
 
 // 置けるマスがないときは手番を飛ばす（1巡目に盤が埋まった場合など）
 export function passTurn(game) {
   const g = cloneGame(game);
-  g.players[currentPlayer(g)].hadTurn = true;
+  const pl = g.players[currentPlayer(g)];
+  pl.hadTurn = true;
+  pl.lastShift = false;
   const { eliminated, winner } = finishTurn(g);
   return { game: g, eliminated, winner };
 }
 
 // 波の一覧から、各段の途中の盤を作り直す（演出用）
-export function replayFrames(n, walls, before, by, cell, waves) {
+export function replayFrames(n, walls, before, by, cell, waves, opt = {}) {
   const caps = capacities(n, walls);
   const owner = before.owner.slice(), cnt = before.cnt.slice();
-  cnt[cell]++;
+  if (Number.isInteger(opt.from)) {
+    cnt[opt.from]--;
+    if (cnt[opt.from] <= 0) { cnt[opt.from] = 0; owner[opt.from] = -1; }
+  }
+  cnt[cell] += opt.m || 1;
   owner[cell] = by;
   const frames = [{ owner: owner.slice(), cnt: cnt.slice(), burst: [] }];
   for (const w of waves) {
@@ -374,4 +468,18 @@ export function acceptView(msg, lastN) {
 export function parseMove(msg) {
   if (!msg || typeof msg !== 'object' || msg.t !== 'move') return null;
   return isInt(msg.cell) ? msg.cell : null;
+}
+
+// ホスト側：参加者から届いた行動の検査。形が正しければ {kind,...}、だめなら null。
+export function parseAction(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  if (msg.t === 'move') {
+    if (!isInt(msg.cell)) return null;
+    const m = msg.m === undefined ? 1 : msg.m;
+    if (!isInt(m) || m < 1 || m > 1 + MAX_CHARGES) return null;
+    return { kind: 'place', cell: msg.cell, m };
+  }
+  if (msg.t === 'charge') return { kind: 'charge' };
+  if (msg.t === 'shift') return isInt(msg.from) && isInt(msg.to) ? { kind: 'shift', from: msg.from, cell: msg.to } : null;
+  return null;
 }

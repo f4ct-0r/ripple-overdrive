@@ -1,4 +1,4 @@
-// はじけ陣地：ホストの審判エンジン。正しい状態はここだけが持つ。
+// Ripple Overdrive：ホストの審判エンジン。正しい状態はここだけが持つ。
 // 通信・時計・保存は外から渡す（テストでは偽物を渡す）。
 import * as L from './logic.js';
 
@@ -6,7 +6,8 @@ export const TIMER_OPTIONS = [0, 30, 20, 10];
 export const DISCONNECT_WAIT_MS = 15000;
 export const MAX_ANIM_WAVES = 200; // 演出データとして送る段数の上限（それ以上は結果だけ）
 
-export const DEFAULT_SETTINGS = { size: 6, timer: 0, blind: false, team: false, walls: 0, teamCount: 2 };
+export const DEFAULT_SETTINGS = { size: 6, timer: 0, blind: false, team: false, walls: 0, teamCount: 2, charge: false, shift: false };
+export const LOBBY_DROP_MS = 20000; // ロビーでは、切断から20秒で一覧から消す
 
 export function cleanSettings(s, base = DEFAULT_SETTINGS) {
   const o = { ...base };
@@ -15,6 +16,8 @@ export function cleanSettings(s, base = DEFAULT_SETTINGS) {
   if (TIMER_OPTIONS.includes(s.timer)) o.timer = s.timer;
   if (typeof s.blind === 'boolean') o.blind = s.blind;
   if (typeof s.team === 'boolean') o.team = s.team;
+  if (typeof s.charge === 'boolean') o.charge = s.charge;
+  if (typeof s.shift === 'boolean') o.shift = s.shift;
   if (Number.isInteger(s.teamCount)) o.teamCount = Math.max(2, Math.min(L.MAX_TEAMS, s.teamCount));
   if (Number.isInteger(s.walls)) o.walls = s.walls;
   o.walls = Math.max(0, Math.min(L.maxWalls(o.size), o.walls));
@@ -111,23 +114,30 @@ export class HostEngine {
   handleMessage(peerId, msg) {
     const pid = this.peerPid.get(peerId);
     if (!pid) return false;
-    const cell = L.parseMove(msg);
-    if (cell === null) return false;
-    return this.tryMove(pid, cell);
+    const a = L.parseAction(msg);
+    if (!a) return false;
+    return this.tryAction(pid, a);
   }
 
-  // ホスト本人の手（画面から直接）
-  localMove(cell) {
-    if (!Number.isInteger(cell)) return false;
-    return this.tryMove(this.hostPid, cell);
+  // ホスト本人の行動（画面から直接）。数字だけなら「1粒置く」
+  localMove(a) {
+    if (Number.isInteger(a)) a = { kind: 'place', cell: a, m: 1 };
+    const msg = a && (a.kind === 'place' ? { t: 'move', cell: a.cell, m: a.m } : a.kind === 'charge' ? { t: 'charge' } : { t: 'shift', from: a.from, to: a.cell });
+    const parsed = L.parseAction(msg);
+    if (!parsed) return false;
+    return this.tryAction(this.hostPid, parsed);
   }
 
   tryMove(pid, cell) {
+    return this.tryAction(pid, { kind: 'place', cell, m: 1 });
+  }
+
+  tryAction(pid, a) {
     const s = this.s;
     if (s.phase !== 'play' || !s.game) return false;
     const p = this.playerIndex(pid);
     if (p < 0 || L.currentPlayer(s.game) !== p) return false;
-    const res = L.applyMove(s.game, p, cell);
+    const res = L.applyAction(s.game, p, a);
     if (!res) return false;
     this.afterMove(s.game, res);
     return true;
@@ -146,6 +156,10 @@ export class HostEngine {
       before: { owner: before.owner.slice(), cnt: before.cnt.slice() },
       waves: res.waves.length > MAX_ANIM_WAVES ? null : res.waves,
       eliminated: res.eliminated,
+      kind: res.kind || 'place',
+      m: res.m || 1,
+      from: Number.isInteger(res.from) ? res.from : null,
+      auto: !!res.auto,
     };
     this.endOrNext();
   }
@@ -163,6 +177,7 @@ export class HostEngine {
 
   // 締め切りを過ぎていたら、置けるマスからランダムに置く
   tick() {
+    if (this.s.phase === 'lobby') this.dropGone();
     const d = this.deadline();
     if (d === null || this.now() < d) return false;
     const g = this.s.game;
@@ -174,6 +189,23 @@ export class HostEngine {
     res.auto = true;
     this.afterMove(g, res);
     return true;
+  }
+
+  // ロビーで、切断して時間がたった人を一覧から消す（試合中は席を残す）
+  dropGone(force = false) {
+    const now = this.now();
+    const before = this.s.members.length;
+    this.s.members = this.s.members.filter((m) => {
+      if (m.host || this.isConnected(m.pid)) return true;
+      const t = this.discAt.get(m.pid);
+      return t !== undefined && !force && now - t < LOBBY_DROP_MS;
+    });
+    if (this.s.members.length !== before) {
+      for (const [pid] of this.discAt) if (!this.member(pid)) this.discAt.delete(pid);
+      this.commit(false);
+      return true;
+    }
+    return false;
   }
 
   // ---------- ホストの操作 ----------
@@ -225,6 +257,8 @@ export class HostEngine {
       players: ms.map((m) => ({ name: m.name, team: m.team })),
       teamMode: st.team,
       blind: st.blind,
+      charge: st.charge,
+      shift: st.shift,
       rotate: s.matchNo,
     });
     s.wallsPlaced = w.count;
@@ -247,7 +281,7 @@ export class HostEngine {
     this.s.phase = 'lobby';
     this.s.game = null;
     this.s.anim = null;
-    this.commit(false);
+    if (!this.dropGone()) this.commit(false);
   }
 
   // ---------- 送信 ----------
@@ -311,6 +345,8 @@ export class HostEngine {
       hidden,
       blind: g.blind,
       teamMode: g.teamMode,
+      charge: !!g.charge,
+      shift: !!g.shift,
       wallsPlaced: s.wallsPlaced,
       me,
       players: g.players.map((p, i) => ({
@@ -320,6 +356,9 @@ export class HostEngine {
         conn: this.isConnected(s.gamePids[i]),
         cells: counts[i],
         maxCombo: p.maxCombo,
+        charges: p.charges || 0,
+        turns: p.turns || 0,
+        lastShift: !!p.lastShift,
       })),
       teamCells: g.teamMode ? L.teamCounts(g) : null,
       order: g.order.slice(),
@@ -331,11 +370,12 @@ export class HostEngine {
     const a = s.anim;
     if (a) {
       if (!hidden) {
-        v.anim = { id: a.id, by: a.by, combo: a.combo, truncated: a.truncated, cell: a.cell, before: a.before, waves: a.waves, eliminated: a.eliminated };
+        v.anim = { id: a.id, by: a.by, combo: a.combo, truncated: a.truncated, cell: a.cell, before: a.before, waves: a.waves, eliminated: a.eliminated, kind: a.kind || 'place', m: a.m || 1, from: a.from ?? null, auto: !!a.auto };
       } else {
         // ブラインド：本人の見え方が変わったマスだけ。場所の手がかりになる連鎖の動きは送らない。
         const prev = L.boardFor({ ...g, owner: a.before.owner, cnt: a.before.cnt }, me, false);
-        v.anim = { id: a.id, by: a.by, combo: a.combo, truncated: a.truncated, diff: L.boardDiff(prev, board), eliminated: a.eliminated };
+        // 行動の種類（置く・溜める・移す）は公開。場所（どこから・どこへ）は送らない
+        v.anim = { id: a.id, by: a.by, combo: a.combo, truncated: a.truncated, diff: L.boardDiff(prev, board), eliminated: a.eliminated, kind: a.kind || 'place', auto: !!a.auto };
       }
     }
     return v;

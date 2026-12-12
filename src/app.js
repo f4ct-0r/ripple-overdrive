@@ -1,11 +1,11 @@
-// はじけ陣地：画面。表示は textContent だけを使う（innerHTML は使わない）。
+// Ripple Overdrive：画面。表示は textContent だけを使う（innerHTML は使わない）。
 import * as L from './logic.js';
 import { HostEngine, TIMER_OPTIONS } from './host.js';
 import { createLocalNet, createTrysteroNet } from './net.js';
 import { makeStore, randomId, randomCode, validCode, cleanRecords } from './store.js';
 import { setSound, sfx } from './audio.js';
 
-const TITLE = 'はじけ陣地';
+const TITLE = 'Ripple Overdrive';
 const params = new URLSearchParams(location.search);
 const NET = params.get('net') === 'local' ? 'local' : 'trystero';
 const WHO = (params.get('who') || '').replace(/[^a-z0-9]/gi, '').slice(0, 8);
@@ -90,6 +90,11 @@ let queue = [];
 let playing = false;
 let lastAnimId = null;
 let pendingMove = false;
+// 自分の番の行動：'place'（置く）か 'shift'（移す）。amount はまとめて置く数、shiftFrom は移す元
+let actMode = 'place';
+let amount = 1;
+let shiftFrom = -1;
+let actKey = '';
 let animBoard = null; // 演出中に描く盤
 let showRecords = false;
 
@@ -186,6 +191,8 @@ function applyView(v) {
   pendingMove = false;
   animBoard = null;
   T.view = v;
+  const key = v.game ? v.matchNo + ':' + v.game.moves : '';
+  if (key !== actKey) { actKey = key; actMode = 'place'; amount = 1; shiftFrom = -1; }
   if (v.game && prev && prev.game && prev.matchNo === v.matchNo) {
     v.game.players.forEach((p, i) => {
       const q = prev.game.players[i];
@@ -233,11 +240,30 @@ function spawnFlights(flights, burst, color, ms) {
 
 async function playAnim(v) {
   const g = v.game, a = v.anim;
+  renderActions();
   const byName = g.players[a.by] ? g.players[a.by].name : '';
   const sp = SPEEDS[speedKey()];
+  if (a.kind === 'charge') {
+    toast(byName + ' が粒を溜めた（' + '●'.repeat(g.players[a.by].charges) + '）', 1600);
+    sfx.place();
+    await sleep(Math.round(sp.wave * 1.2));
+    return;
+  }
   if (a.before && a.waves) {
-    const frames = L.replayFrames(g.n, g.walls, a.before, a.by, a.cell, a.waves);
+    const frames = L.replayFrames(g.n, g.walls, a.before, a.by, a.cell, a.waves, { m: a.m || 1, from: a.from ?? undefined });
     const color = playerColor(g, a.by);
+    if (Number.isInteger(a.from)) {
+      // 移す：元のマスから1粒すべっていく
+      const cnt0 = a.before.cnt.slice(), own0 = a.before.owner.slice();
+      cnt0[a.from]--; if (cnt0[a.from] <= 0) { cnt0[a.from] = 0; own0[a.from] = -1; }
+      animBoard = { owner: own0, cnt: cnt0, burst: new Set(), hit: new Set(), last: a.cell };
+      drawBoard(view, g);
+      spawnFlights([[a.from, a.cell]], [], color, Math.round(sp.wave * 0.8));
+      await sleep(Math.round(sp.wave * 0.8));
+      $('#fx') && $('#fx').replaceChildren();
+    } else if ((a.m || 1) > 1) {
+      toast(byName + ' が' + a.m + '粒まとめて置いた！', 1400);
+    }
     sfx.place();
     animBoard = { owner: frames[0].owner, cnt: frames[0].cnt, burst: new Set(), hit: new Set([a.cell]), last: a.cell };
     drawBoard(view, g);
@@ -308,6 +334,8 @@ function modeLabel(st, g) {
   if (st.blind) m.push('ブラインド');
   if (st.team) m.push('チーム戦');
   if (g && g.wallsPlaced) m.push('障害物' + g.wallsPlaced);
+  if (st.charge) m.push('チャージ');
+  if (st.shift) m.push('粒移し');
   if (st.timer) m.push(st.timer + '秒');
   return m.join('・');
 }
@@ -335,9 +363,9 @@ function saveRecord(v) {
 }
 
 function exportRecords() {
-  const data = { app: 'hajike-jinchi', version: 1, name: myName, records: cleanRecords(store.get('records', [])) };
+  const data = { app: 'ripple-overdrive', version: 1, name: myName, records: cleanRecords(store.get('records', [])) };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const a = h('a', { href: URL.createObjectURL(blob), download: 'hajike-records.json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: 'ripple-overdrive-records.json' });
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -403,7 +431,7 @@ function render() {
   if (showRecords) kids.push(recordsPanel());
   document.body.classList.toggle('in-game', !!(role && view && view.phase !== 'lobby'));
   app.replaceChildren(...kids);
-  if (view && view.game && view.phase !== 'lobby') drawBoard(view, view.game);
+  if (view && view.game && view.phase !== 'lobby') { drawBoard(view, view.game); renderActions(); }
 }
 
 function renderWaiting() { render(); }
@@ -441,7 +469,7 @@ function homeScreen() {
     startClient(c);
   };
   return h('section', { class: 'card home' },
-    h('p', { class: 'lead', text: '粒を溜めて弾けさせ、連鎖で相手の色を飲み込む陣取りゲーム（2〜6人）' }),
+    h('p', { class: 'lead', text: '粒を溜めて弾けさせ、波紋のように広がる連鎖で相手の色を飲み込む陣取りゲーム（2〜6人）' }),
     nameInput(),
     joinCode ? h('div', { class: 'invite-box' },
       h('p', { text: `部屋 ${joinCode} に招待されています` }),
@@ -532,7 +560,11 @@ function lobbyScreen(v) {
       settingControl('1手の制限時間', 'set-timer', select('set-timer', TIMER_OPTIONS.map((t) => [t, t ? t + '秒' : 'なし']), st.timer, (val) => hostSet({ timer: +val }), ro)),
       settingControl('ブラインド', 'set-blind', checkbox('set-blind', st.blind, (val) => hostSet({ blind: val }), ro)),
       settingControl('チーム戦', 'set-team', checkbox('set-team', st.team, (val) => hostSet({ team: val }), ro)),
-      settingControl('障害物（壁）', 'set-walls', select('set-walls', wallOpts, st.walls, (val) => hostSet({ walls: +val }), ro))),
+      settingControl('障害物（壁）', 'set-walls', select('set-walls', wallOpts, st.walls, (val) => hostSet({ walls: +val }), ro)),
+      settingControl('チャージ（溜める）', 'set-charge', checkbox('set-charge', st.charge, (val) => hostSet({ charge: val }), ro)),
+      settingControl('粒移し（移す）', 'set-shift', checkbox('set-shift', st.shift, (val) => hostSet({ shift: val }), ro))),
+    st.charge ? h('p', { class: 'note', text: 'チャージ：自分の4回目の番から、置く代わりに粒を溜められる（2つまで）。溜めた分は、自分のマス1つにまとめて置ける（1手で最大3粒）。' }) : null,
+    st.shift ? h('p', { class: 'note', text: '粒移し：置く代わりに、自分の粒を1つ上下左右の自分のマスか空きマスへ動かせる（2回続けては不可）。' }) : null,
     st.walls ? h('p', { class: 'note', text: '壁は点対称にランダムで置きます。壁の隣のマスは、収容限界がその分だけ下がります。' }) : null,
     st.team && isHost ? h('div', { class: 'row' },
       select('set-teamcount', [[2, '2チーム'], [3, '3チーム']], st.teamCount, (val) => hostSet({ teamCount: +val })),
@@ -585,6 +617,7 @@ function gameScreen(v) {
     h('div', { class: 'g-main' },
       me < 0 ? h('p', { class: 'spectate', id: 'spectate', text: '観戦中（次の試合から参加できます）' }) : null,
       status,
+      actionBar(v),
       h('div', { class: 'board-wrap' },
         h('div', { id: 'board', class: 'board' + (g.hidden ? ' hidden-mode' : ''), style: { '--n': String(g.n) }, onclick: onBoardClick }),
         h('div', { id: 'fx', 'aria-hidden': 'true' })),
@@ -598,6 +631,7 @@ function gameScreen(v) {
           playerChip(g, i),
           h('span', { class: 'p-name', text: p.name + (i === me ? '（あなた）' : '') }),
           g.teamMode ? h('span', { class: 'tag team', style: { '--c': TEAMS[p.team].shades[0] }, text: TEAMS[p.team].name }) : null,
+          g.charge && p.charges > 0 ? h('span', { class: 'tag charge', title: '溜めた粒', text: '●'.repeat(p.charges) }) : null,
           !p.alive ? h('span', { class: 'tag', text: '脱落' }) : null,
           p.alive && !p.conn ? h('span', { class: 'tag', text: '切断中' }) : null,
           h('span', { class: 'cells', 'data-cells': String(p.cells), text: p.cells + 'マス' }));
@@ -633,7 +667,8 @@ function drawBoard(v, g) {
     else if (o === -2) cls += ' hid';
     else if (o >= 0) cls += ' own';
     if (!g.walls[i] && o >= 0 && cnt[i] === caps[i] - 1 && cnt[i] > 0) cls += ' ready';
-    if (myTurn && !g.walls[i] && (o === -1 || o === g.me)) cls += ' can';
+    if (myTurn && targetOk(g, i)) cls += ' can';
+    if (myTurn && actMode === 'shift' && shiftFrom === i) cls += ' sel';
     if (a && a.burst.has(i)) cls += ' burst';
     if (a && a.hit && a.hit.has(i)) cls += ' hit';
     if (a && a.diff && a.diff.has(i)) cls += ' diff';
@@ -662,21 +697,95 @@ function drawBoard(v, g) {
   }
 }
 
+// 画面が受け取った盤（turn で手番を持つ）を、ロジックの関数が読める形にする
+function asGame(g) {
+  if (g.__asGame) return g.__asGame;
+  const gg = { ...g, turnPos: g.order.indexOf(g.turn) };
+  Object.defineProperty(g, '__asGame', { value: gg, enumerable: false });
+  return gg;
+}
+
+// 今の行動の選択で、そのマスを選べるか
+function targetOk(v, i) {
+  const g = asGame(v);
+  if (g.walls[i]) return false;
+  const me = g.me;
+  if (actMode === 'shift') {
+    if (shiftFrom < 0) return g.owner[i] === me && L.shiftTargets(g, me, i).length > 0;
+    return i === shiftFrom || L.canShift(g, me, shiftFrom, i);
+  }
+  if (amount > 1) return g.owner[i] === me;
+  return g.owner[i] === -1 || g.owner[i] === me;
+}
+
+function canChargeNow(g) {
+  return g.me >= 0 && L.canCharge(asGame(g), g.me);
+}
+
+function sendAction(msg, local) {
+  pendingMove = true;
+  drawBoard(view, view.game);
+  renderActions();
+  if (role === 'host') {
+    if (!engine.localMove(local)) { pendingMove = false; drawBoard(view, view.game); renderActions(); }
+  } else {
+    net.send(msg, hostPeer);
+    setTimeout(() => { if (pendingMove) { pendingMove = false; if (view && view.game) { drawBoard(view, view.game); renderActions(); } } }, 4000);
+  }
+}
+
 function onBoardClick(e) {
   const c = e.target.closest('.cell');
   if (!c || !view || !view.game || view.phase !== 'play' || animBoard || pendingMove) return;
   const g = view.game;
   const i = +c.dataset.i;
-  if (g.turn !== g.me) return;
-  if (g.walls[i] || !(g.owner[i] === -1 || g.owner[i] === g.me)) return;
-  pendingMove = true;
-  drawBoard(view, g);
-  if (role === 'host') {
-    if (!engine.localMove(i)) { pendingMove = false; drawBoard(view, g); }
-  } else {
-    net.send({ t: 'move', cell: i }, hostPeer);
-    setTimeout(() => { if (pendingMove) { pendingMove = false; view && view.game && drawBoard(view, view.game); } }, 4000);
+  if (g.turn !== g.me || !targetOk(g, i)) return;
+  if (actMode === 'shift') {
+    if (shiftFrom < 0) { shiftFrom = i; drawBoard(view, g); renderActions(); return; }
+    if (i === shiftFrom) { shiftFrom = -1; drawBoard(view, g); renderActions(); return; }
+    sendAction({ t: 'shift', from: shiftFrom, to: i }, { kind: 'shift', from: shiftFrom, cell: i });
+    return;
   }
+  const m = amount;
+  sendAction({ t: 'move', cell: i, m }, { kind: 'place', cell: i, m });
+}
+
+// 手番の下の「置く／移す／溜める」
+function actionBar(v) {
+  const g = v.game;
+  if (!g || !(g.charge || g.shift)) return null;
+  return h('div', { id: 'actions', class: 'actions' });
+}
+
+function renderActions() {
+  const el = $('#actions');
+  if (!el || !view || !view.game) return;
+  const g = view.game;
+  const mine = view.phase === 'play' && g.turn === g.me && g.me >= 0;
+  if (!mine) {
+    el.replaceChildren(h('span', { class: 'act-note', text: g.me >= 0 ? (g.charge ? '溜めた粒：' + ('●'.repeat(g.players[g.me].charges) || 'なし') : '') : '' }));
+    return;
+  }
+  const busy = pendingMove || !!animBoard;
+  const me = g.players[g.me];
+  const maxM = L.maxPlace(asGame(g), g.me);
+  if (amount > maxM) amount = 1;
+  const btn = (id, label, on, disabled, onclick) => h('button', { id, type: 'button', class: 'act' + (on ? ' on' : ''), disabled: disabled || busy, onclick, text: label });
+  const kids = [btn('act-place', '置く', actMode === 'place', false, () => { actMode = 'place'; shiftFrom = -1; drawBoard(view, g); renderActions(); })];
+  if (g.shift) kids.push(btn('act-shift', me.lastShift ? '移す（次の番）' : '移す', actMode === 'shift', me.lastShift, () => { actMode = 'shift'; amount = 1; shiftFrom = -1; drawBoard(view, g); renderActions(); }));
+  if (g.charge) {
+    const why = me.charges >= L.MAX_CHARGES ? '（満杯）' : (me.turns + 1 < L.CHARGE_FROM_TURN ? `（${L.CHARGE_FROM_TURN}回目の番から）` : '');
+    kids.push(btn('act-charge', '溜める' + why, false, !canChargeNow(g), () => sendAction({ t: 'charge' }, { kind: 'charge' })));
+  }
+  const row2 = [];
+  if (actMode === 'place' && maxM > 1) {
+    row2.push(h('span', { class: 'act-note', text: 'まとめて置く数：' }));
+    for (let m = 1; m <= maxM; m++) row2.push(btn('amt-' + m, m + '粒', amount === m, false, () => { amount = m; drawBoard(view, g); renderActions(); }));
+    if (amount > 1) row2.push(h('span', { class: 'act-note', text: '（自分のマスだけ）' }));
+  }
+  if (actMode === 'shift') row2.push(h('span', { class: 'act-note', id: 'shift-hint', text: shiftFrom < 0 ? '動かす粒のマスを選んでください' : '動かす先を選んでください（元のマスでやめる）' }));
+  if (g.charge) row2.push(h('span', { class: 'act-note', text: '溜めた粒：' + ('●'.repeat(me.charges) || 'なし') }));
+  el.replaceChildren(h('div', { class: 'act-row' }, kids), row2.length ? h('div', { class: 'act-row' }, row2) : null);
 }
 
 // ---------- 起動 ----------

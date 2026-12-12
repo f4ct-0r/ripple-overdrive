@@ -11,7 +11,7 @@ const result = await build({
   write: false,
   legalComments: 'inline',
 });
-const banner = '/*! はじけ陣地 | 同梱：Trystero 0.22.0 (MIT, Dan Motzenbecker), @noble/secp256k1 (MIT, Paul Miller) */\n';
+const banner = '/*! Ripple Overdrive | 同梱：Trystero 0.22.0 (MIT, Dan Motzenbecker), @noble/secp256k1 (MIT, Paul Miller) */\n';
 const js = banner + result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const css = readFileSync('src/style.css', 'utf8');
 const html = readFileSync('src/template.html', 'utf8')

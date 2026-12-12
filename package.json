@@ -1,7 +1,7 @@
 {
-  "name": "hajike-jinchi",
-  "version": "1.0.0",
-  "description": "粒を溜めて弾けさせる陣取りゲーム",
+  "name": "ripple-overdrive",
+  "version": "2.0.0",
+  "description": "Ripple Overdrive：粒を溜めて弾けさせる陣取りゲーム",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "build": "node build-web.js",

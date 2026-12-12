@@ -1,8 +1,8 @@
-// 通信層。画面とロジックはこの形（send / onMessage / onPeerJoin / onPeerLeave）だけに依存する。
+// Ripple Overdrive：通信層。画面とロジックはこの形（send / onMessage / onPeerJoin / onPeerLeave）だけに依存する。
 // 本番：Trystero（Nostr で相手を見つけ WebRTC で直接つなぐ）。テスト：BroadcastChannel（同じブラウザのタブ同士）。
 import { joinRoom } from 'trystero/nostr';
 
-const APP_ID = 'hajike-jinchi-2026';
+const APP_ID = 'ripple-overdrive-2026';
 
 function emitter() {
   const hs = { msg: [], join: [], leave: [] };
@@ -32,7 +32,7 @@ export function createTrysteroNet(code) {
 export function createLocalNet(code, who, log) {
   const ev = emitter();
   const id = (who || 'x') + '-' + Math.random().toString(36).slice(2, 10);
-  const bc = new BroadcastChannel('hajike-' + code);
+  const bc = new BroadcastChannel('ripple-' + code);
   const peers = new Map(); // id -> 最後に聞こえた時刻
   const post = (m) => bc.postMessage({ ...m, from: id });
   const seen = (pid) => {

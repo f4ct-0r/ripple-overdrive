@@ -181,3 +181,59 @@ test('障害物：設定した数の壁で始まり、全員に壁が見える',
   assert.ok(e.s.wallsPlaced > 0 && e.s.wallsPlaced <= 4);
   assert.ok(L.isPointSymmetric(6, v.game.walls));
 });
+
+test('チャージ・粒移し：参加者からの行動を受け付け、不正な行動は捨てる', () => {
+  const { e, sent } = setup({ settings: { size: 5, charge: true, shift: true } });
+  e.handleHello('peerA', { pid: 'pid-aaaaaaaa', name: 'A' });
+  e.start();
+  // ホスト=0, A=1
+  e.localMove(12); e.handleMessage('peerA', { t: 'move', cell: 0 });
+  assert.equal(e.handleMessage('peerA', { t: 'charge' }), false); // 手番でない
+  assert.equal(e.localMove({ kind: 'charge' }), false); // まだ2回目
+  assert.equal(e.localMove({ kind: 'shift', from: 12, cell: 13 }), true);
+  assert.equal(e.handleMessage('peerA', { t: 'shift', from: 0, to: 13 }), false); // 2つ先＋相手のマス
+  assert.equal(e.handleMessage('peerA', { t: 'shift', from: 0, to: 1 }), true);
+  assert.equal(e.localMove({ kind: 'shift', from: 13, cell: 12 }), false); // 2回続けて移せない
+  assert.equal(e.localMove(13), true);
+  e.handleMessage('peerA', { t: 'move', cell: 24 });
+  assert.equal(e.localMove({ kind: 'charge' }), true); // ホストの4回目
+  const v = lastTo(sent, 'peerA').v;
+  assert.equal(v.game.players[0].charges, 1); // 溜めた数は全員に見える
+  assert.equal(v.anim.kind, 'charge');
+  assert.equal(e.handleMessage('peerA', { t: 'move', cell: 24, m: 2 }), false); // Aは溜めていない
+});
+
+test('ブラインド：移した場所は他の人に送らない', () => {
+  const { e, sent } = setup({ settings: { size: 5, blind: true, shift: true } });
+  e.handleHello('peerA', { pid: 'pid-aaaaaaaa', name: 'A' });
+  e.start();
+  e.localMove(12); e.handleMessage('peerA', { t: 'move', cell: 0 });
+  e.localMove({ kind: 'shift', from: 12, cell: 13 });
+  const v = lastTo(sent, 'peerA').v;
+  assert.equal(v.anim.kind, 'shift');
+  assert.equal(v.anim.from, undefined);
+  assert.equal(v.anim.cell, undefined);
+  assert.equal(v.anim.before, undefined);
+});
+
+test('切断した人：ロビーでは20秒で一覧から消え、試合中は席が残る', () => {
+  const { e, adv } = setup();
+  e.handleHello('peerA', { pid: 'pid-aaaaaaaa', name: 'A' });
+  e.handleHello('peerB', { pid: 'pid-bbbbbbbb', name: 'B' });
+  e.handleLeave('peerA');
+  adv(10000); e.tick();
+  assert.equal(e.s.members.length, 3); // 開き直しの間は残る
+  e.handleHello('peerA2', { pid: 'pid-aaaaaaaa', name: 'A' }); // 戻ってきた
+  e.handleLeave('peerB');
+  adv(21000); e.tick();
+  assert.deepEqual(e.s.members.map((m) => m.name), ['ホスト', 'A']);
+  // 試合中は残る
+  e.start();
+  e.handleLeave('peerA2');
+  adv(60000); e.tick();
+  assert.equal(e.s.members.length, 2);
+  // 試合が終わってロビーに戻ると消える
+  e.s.phase = 'over';
+  e.toLobby();
+  assert.deepEqual(e.s.members.map((m) => m.name), ['ホスト']);
+});

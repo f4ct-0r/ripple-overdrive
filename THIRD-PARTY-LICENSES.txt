@@ -1,4 +1,4 @@
-このゲームには次のライブラリを同梱しています（docs/index.html の中）。
+このゲーム（Ripple Overdrive）には次のライブラリを同梱しています（docs/index.html の中）。
 
 === trystero 0.22.0 (MIT) ===
 Copyright (c) 2021 Dan Motzenbecker

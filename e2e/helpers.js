@@ -85,12 +85,32 @@ export async function tryMove(page) {
   return true;
 }
 
-export async function playUntilOver(pages, maxSteps = 600) {
+// 置く・溜める・移すをランダムに混ぜて1手打つ（チャージ・粒移しの通しテスト用）
+export async function tryAct(page) {
+  const mine = await page.evaluate(() => { const v = window.__hj.view; return !!(v && v.phase === 'play' && v.game.turn === v.game.me && !document.querySelector('#fx .fly')); });
+  if (!mine) return false;
+  const r = Math.random();
+  if (r < 0.15 && await page.$('#act-charge:not([disabled])')) { await page.click('#act-charge').catch(() => {}); return true; }
+  if (r < 0.35 && await page.$('#act-shift:not([disabled])')) {
+    await page.click('#act-shift').catch(() => {});
+    const from = await page.$('#board .cell.can');
+    if (from) {
+      await from.click({ force: true }).catch(() => {});
+      const to = await page.$('#board .cell.can:not(.sel)');
+      if (to) { await to.click({ force: true }).catch(() => {}); return true; }
+    }
+    await page.click('#act-place').catch(() => {});
+  }
+  if (r > 0.8 && await page.$('#amt-3')) await page.click('#amt-3').catch(() => {});
+  return tryMove(page);
+}
+
+export async function playUntilOver(pages, maxSteps = 600, mover = tryMove) {
   for (let s = 0; s < maxSteps; s++) {
     const vs = await Promise.all(pages.map(view));
     if (vs.every((v) => v && v.phase === 'over')) return vs;
     let moved = false;
-    for (const p of pages) if (await tryMove(p)) moved = true;
+    for (const p of pages) if (await mover(p)) moved = true;
     await new Promise((r) => setTimeout(r, moved ? 120 : 60));
   }
   throw new Error('決着しませんでした');
